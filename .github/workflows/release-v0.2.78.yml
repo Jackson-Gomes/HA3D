@@ -1,0 +1,117 @@
+name: Publish HA3D v0.2.78 cache hotfix
+
+on:
+  push:
+    branches:
+      - release/v0.2.78-cache-hotfix
+    paths:
+      - .github/workflows/release-v0.2.78.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Verify protected features and scope
+        run: |
+          git fetch --tags
+          ALLOWED='^(\.github/workflows/release-v0\.2\.78\.yml|custom_components/ha3d/(__init__\.py|storage\.py|manifest\.json))$'
+          bad="$(git diff --name-only v0.2.77 HEAD | grep -vE "$ALLOWED" || true)"
+          test -z "$bad" || { echo "$bad"; exit 1; }
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          root = Path("custom_components/ha3d")
+          assert json.loads((root / "manifest.json").read_text())["version"] == "0.2.78"
+          init = (root / "__init__.py").read_text()
+          assert 'FRONTEND_VERSION = "0.2.78"' in init
+          assert "cache_headers=True" in init
+          assert "VERSIONED_STATIC_URL" in init
+          PY
+
+      - name: Test model cache across restart and upload
+        run: |
+          python - <<'PY'
+          import asyncio
+          import importlib.util
+          import sys
+          import tempfile
+          import types
+          from copy import deepcopy
+          from pathlib import Path
+
+          root = Path("custom_components/ha3d").resolve()
+          def module(name):
+              mod = types.ModuleType(name)
+              sys.modules[name] = mod
+              return mod
+          package = module("ha3d")
+          package.__path__ = [str(root)]
+          module("homeassistant")
+          module("homeassistant.core").HomeAssistant = object
+          module("homeassistant.helpers")
+          class Store:
+              data = {}
+              saves = 0
+              def __class_getitem__(cls, item): return cls
+              def __init__(self, *args): pass
+              async def async_load(self): return deepcopy(self.data)
+              async def async_save(self, data):
+                  Store.data = deepcopy(data)
+                  Store.saves += 1
+          module("homeassistant.helpers.storage").Store = Store
+          from ha3d.storage import HA3DStore
+          from ha3d.const import MODEL_RELATIVE_PATH
+          class Hass:
+              def __init__(self, path):
+                  self.config = types.SimpleNamespace(path=lambda p: str(path / p))
+              async def async_add_executor_job(self, func, *args):
+                  return func(*args)
+          async def test():
+              with tempfile.TemporaryDirectory() as tmp:
+                  path = Path(tmp)
+                  model = path / MODEL_RELATIVE_PATH
+                  model.parent.mkdir(parents=True)
+                  model.write_bytes(b"model one")
+                  Store.data = {"bindings": {"lamp": "light.test"}, "saved_views": [{"name": "Test"}]}
+                  hass = Hass(path)
+                  first = await HA3DStore(hass).async_set_model_ready()
+                  saves = Store.saves
+                  second = await HA3DStore(hass).async_set_model_ready()
+                  assert first == second and Store.saves == saves
+                  model.write_bytes(b"model two is different")
+                  third = await HA3DStore(hass).async_set_model_ready()
+                  assert third["model_revision"] != first["model_revision"]
+                  assert third["bindings"] == first["bindings"]
+                  assert third["saved_views"] == first["saved_views"]
+                  assert 0 < third["model_revision"] < 2**53
+                  assert await HA3DStore(hass).async_set_model_ready() == third
+          asyncio.run(test())
+          print("Model cache regression passed")
+          PY
+
+      - name: Run existing validation
+        run: |
+          python -m compileall -q custom_components/ha3d
+          npm run check
+          npm test
+          python -m unittest discover -s tests -p 'test_*.py'
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.2.78 --target "$GITHUB_SHA" --title "HA3D v0.2.78" --notes "Hotfix de desempenho: preserva a revisão do GLB ao reiniciar o HA e habilita cache de módulos estáticos por versão. Mantém o frontend, os vínculos, as vistas, TV, LightMedia, robô, Cinemático e X-Ray da v0.2.77 sem alterações. O primeiro carregamento ainda pode baixar os arquivos; o desempenho no celular deve ser validado após a instalação." --latest
