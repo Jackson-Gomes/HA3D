@@ -29,7 +29,9 @@ from .storage import HA3DStore
 from .virtual_lights import HA3DVirtualLightsView
 
 
-FRONTEND_VERSION = "0.2.69"
+FRONTEND_VERSION = "0.2.70-cache.1"
+# Version the entire module graph, not just the entrypoint query string.
+VERSIONED_STATIC_URL = f"{STATIC_URL}_{FRONTEND_VERSION}"
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -47,7 +49,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not runtime.get("http_registered"):
         frontend_dir = Path(__file__).parent / "frontend"
         await hass.http.async_register_static_paths(
-            [StaticPathConfig(STATIC_URL, str(frontend_dir), cache_headers=False)]
+            [
+                StaticPathConfig(STATIC_URL, str(frontend_dir), cache_headers=False),
+                StaticPathConfig(VERSIONED_STATIC_URL, str(frontend_dir), cache_headers=True),
+            ]
         )
         hass.http.register_view(HA3DConfigView(store))
         hass.http.register_view(HA3DModelUploadView(hass, store))
@@ -74,7 +79,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             webcomponent_name=PANEL_ELEMENT,
             sidebar_title=PANEL_TITLE,
             sidebar_icon=PANEL_ICON,
-            module_url=f"{STATIC_URL}/ha3d-entry.js?v={FRONTEND_VERSION}",
+            module_url=f"{VERSIONED_STATIC_URL}/ha3d-entry.js?v={FRONTEND_VERSION}",
             embed_iframe=False,
             require_admin=False,
             handle_safe_area=True,
